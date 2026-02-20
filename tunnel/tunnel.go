@@ -16,6 +16,7 @@ import (
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/loopback"
+	"github.com/metacubex/mihomo/component/mitm"
 	"github.com/metacubex/mihomo/component/nat"
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/component/resolver"
@@ -551,6 +552,14 @@ func handleTCPConn(connCtx C.ConnContext) {
 		return
 	}
 
+	hostForMitm := metadata.RuleHost()
+	if hostForMitm == "" && mitm.Enabled() && mitm.LooksLikeTLSClientHello(conn) {
+		if sni, ok := mitm.PeekTLSServerName(conn); ok {
+			hostForMitm = sni
+		}
+	}
+	shouldMitm := mitm.Enabled() && hostForMitm != "" && mitm.MatchDomain(hostForMitm) && mitm.LooksLikeTLSClientHello(conn)
+
 	dialMetadata := metadata
 	if len(metadata.Host) > 0 {
 		if node, ok := resolver.DefaultHosts.Search(metadata.Host, false); ok {
@@ -573,7 +582,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 			return
 		}
 
-		if N.NeedHandshake(remoteConn) {
+		if N.NeedHandshake(remoteConn) && !shouldMitm {
 			defer func() {
 				for _, chain := range remoteConn.Chains() {
 					if chain == "REJECT" {
@@ -614,6 +623,11 @@ func handleTCPConn(connCtx C.ConnContext) {
 	peekMutex.Lock()
 	defer peekMutex.Unlock()
 	_ = conn.SetReadDeadline(time.Time{}) // reset
+	if shouldMitm {
+		if mitm.HandleTLSAndCaptureHTTP11(conn, remoteConn, hostForMitm) {
+			return
+		}
+	}
 	handleSocket(conn, remoteConn)
 }
 
